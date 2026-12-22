@@ -1,16 +1,102 @@
 # Nonogram with given cells.
-# A line is a pair of masks: cells that may still be filled, cells that may still be empty.
-# settle() slides all placements of a block at once inside one integer; the same code settles
-# many copies of a line side by side (32 bits a copy), which peek() uses to try every cell of a
-# line both ways in one go. The search branches where both answers settle the most cells.
+# The whole grid is two integers: cells that may still be filled, cells that may still be empty,
+# 32 bits a line. sweep() settles every row (or every column) at once: all placements of the j-th
+# blocks of all lines slide together. A 32 by 32 bit transpose turns rows into columns.
+# When lines alone do not finish the grid, peek() tries every open cell of a line both ways in one
+# integer, and the search branches where both answers settle the most cells.
 import os
 
 WIDE = [sum(1 << 32 * i for i in range(2 * n)) for n in range(27)]
 DIAG = [sum(1 << 33 * i for i in range(n)) for n in range(27)]
+TURN = []
+for h, w in (16, 0xffff0000), (8, 0xff00ff00), (4, 0xf0f0f0f0), (2, 0xcccccccc), (1, 0xaaaaaaaa):
+    TURN.append((31 * h, sum(w << 32 * i for i in range(32) if not i & h)))
+
+
+def turn(x):
+    for h, m in TURN:
+        t = (x ^ x >> h) & m
+        x ^= t ^ t << h
+    return x
+
+
+def plan(size, clues):
+    """Everything sweep() needs about one direction: blocks grouped by place in line and length."""
+    count = len(clues)
+    one = sum(1 << 32 * i for i in range(count))
+    steps = []
+    idle = (1 << 32 * count) - 1
+    slack = 0
+    for i, ks in enumerate(clues):
+        lane = 0xffffffff << 32 * i
+        room = size - sum(ks) - len(ks) + 1 if ks else size
+        if room > slack:
+            slack = room
+        for j, k in enumerate(ks):
+            if j == len(steps):
+                steps.append([{}, idle])
+            s = steps[j]
+            s[0][k] = s[0].get(k, 0) | lane
+            s[1] ^= lane
+    hops = [1]
+    while sum(hops) < slack + 1:
+        hops.append(hops[-1] * 2)
+    longest = max([max(ks) for ks in clues if ks], default=0)
+    return one, one << size + 1, one << size, [(list(g.items()), idle) for g, idle in steps], longest, hops
+
+
+def sweep(way, free, gap):
+    one, top, post, steps, longest, hops = way
+    gap |= post
+    starts = [0]
+    r = free
+    for k in range(1, longest + 1):
+        starts.append(r & gap >> k)
+        r &= free >> k
+    at = ((one & gap) + gap ^ gap) | one
+    seen = []
+    for groups, idle in steps:
+        g = 0
+        row = []
+        for k, m in groups:
+            s = at & starts[k] & m
+            row.append((k, s))
+            g |= s << k + 1
+        seen.append((row, idle, at))
+        at = ((g & gap) + gap ^ gap) | g | at & idle
+    if at & top != top:
+        return 0, 0
+    flood = []
+    q = gap
+    for h in hops:
+        flood.append((h, q))
+        q &= q >> h
+    b = top
+    for h, q in flood:
+        b |= b >> h & q
+    empty = at & b >> 1
+    ends = [0] * (longest + 1)
+    for row, idle, at in reversed(seen):
+        g = b & idle
+        for k, s in row:
+            s &= b >> k + 1
+            ends[k] |= s
+            g |= s
+        b = g
+        for h, q in flood:
+            b |= b >> h & q
+        empty |= at & b >> 1
+    a = fill = g = 0
+    for k in range(longest, 0, -1):
+        s = ends[k]
+        a |= s
+        fill = fill << 1 | a
+        g = (g | s) << 1
+    return fill, (empty | g) & gap ^ post
 
 
 def settle(line, free, gap, one):
-    """New (free, gap) for each copy of the line; `one` has the lowest bit of each copy."""
+    """New (free, gap) for each copy of one line; `one` has the lowest bit of each copy."""
     n, ks, longest, hops = line
     starts = [0]
     r = free
@@ -61,96 +147,69 @@ def peek(line, free, gap):
     n = line[0]
     one = WIDE[n]
     d = DIAG[n]
-    g = gap * one
+    g = (gap | 1 << n) * one
     f = free * one
     fill, empty = settle(line, f & ~(d << 32 * n), g & ~d, one)
     return list(map(int.bit_count, memoryview((fill & empty).to_bytes(8 * n, 'little')).cast('I')))
 
 
 def solve(nr, nc, clues, given):
-    n = nr + nc
-    lines = []
-    for x, ks in enumerate(clues):
-        size = nc if x < nr else nr
-        slack = size - sum(ks) - len(ks) + 1 if ks else size
-        hops = [1]
-        while sum(hops) < slack + 1:
-            hops.append(hops[-1] * 2)
-        lines.append((size, ks, max(ks, default=0), hops))
-    fr = [(1 << w[0]) - 1 for w in lines]
-    gp = [(2 << w[0]) - 1 for w in lines]
+    rows = plan(nc, clues[:nr])
+    cols = plan(nr, clues[nr:])
+    full = ((1 << nc) - 1) * rows[0]
+    free = gap = full
     for i, row in enumerate(given):
         for j, ch in enumerate(row):
             if ch == 35:
-                gp[i] ^= 1 << j
-                gp[nr + j] ^= 1 << i
+                gap ^= 1 << 32 * i + j
             elif ch == 46:
-                fr[i] ^= 1 << j
-                fr[nr + j] ^= 1 << i
-    memo = [{} for _ in range(n)]
-    table = [{} for _ in range(n)]
-    todo = (1 << n) - 1
+                free ^= 1 << 32 * i + j
     stack = []
     nodes = 0
+    lines = table = None
     while 1:
-        while todo:
-            b = todo & -todo
-            todo ^= b
-            x = b.bit_length() - 1
-            a = fr[x]
-            z = gp[x]
-            key = a << 27 | z
-            m = memo[x]
-            if key in m:
-                a2, z2 = m[key]
-            else:
-                a2, z2 = m[key] = settle(lines[x], a, z, 1)
-            if not z2:
+        while 1:
+            free, gap = sweep(rows, free, gap)
+            if not free | gap:
                 break
-            if x < nr:
-                o = nr
-                me = 1 << x
-            else:
-                o = 0
-                me = 1 << x - nr
-            d = a2 ^ a
-            if d:
-                fr[x] = a2
-                while d:
-                    b = d & -d
-                    d ^= b
-                    y = b.bit_length() - 1 + o
-                    fr[y] ^= me
-                    todo |= 1 << y
-            d = z2 ^ z
-            if d:
-                gp[x] = z2
-                while d:
-                    b = d & -d
-                    d ^= b
-                    y = b.bit_length() - 1 + o
-                    gp[y] ^= me
-                    todo |= 1 << y
-        else:
-            cols = []
-            for x in range(nr, n):
-                a = fr[x]
-                z = gp[x]
+            f = turn(free)
+            g = turn(gap)
+            f2, g2 = sweep(cols, f, g)
+            if f2 == f and g2 == g:
+                break
+            if not f2 | g2:
+                gap = free = 0
+                break
+            free = turn(f2)
+            gap = turn(g2)
+        if free | gap:
+            left = free & gap
+            if not left:
+                return list(memoryview(free.to_bytes(4 * nr, 'little')).cast('I')), nodes
+            if not lines:
+                lines = []
+                for x, ks in enumerate(clues):
+                    lines.append((nc, ks, max(ks, default=0), rows[5]) if x < nr else (nr, ks, max(ks, default=0), cols[5]))
+                table = [{} for _ in clues]
+            nodes += 1
+            look = []
+            x = nr
+            for a, z in zip(memoryview(f.to_bytes(4 * nc, 'little')).cast('I'), memoryview(g.to_bytes(4 * nc, 'little')).cast('I')):
                 if a & z:
-                    key = a << 27 | z
+                    key = a << 26 | z
                     m = table[x]
                     if key not in m:
                         m[key] = peek(lines[x], a, z)
-                    cols.append((m[key], (a & z).bit_count()))
+                    look.append((m[key], (a & z).bit_count()))
                 else:
-                    cols.append(0)
+                    look.append(0)
+                x += 1
             best = 0
-            for i in range(nr):
-                a = fr[i]
-                z = gp[i]
+            i = 0
+            for a, z in zip(memoryview(free.to_bytes(4 * nr, 'little')).cast('I'), memoryview(gap.to_bytes(4 * nr, 'little')).cast('I')):
                 d = a & z
                 if d:
-                    key = a << 27 | z
+                    key = a << 26 | z
                     m = table[i]
                     if key not in m:
                         m[key] = peek(lines[i], a, z)
@@ -160,38 +219,26 @@ def solve(nr, nc, clues, given):
                         b = d & -d
                         d ^= b
                         j = b.bit_length() - 1
-                        w, v = cols[j]
+                        w, v = look[j]
                         v += u
                         p = v - t[j] - w[i]
                         q = v - t[nc + j] - w[nr + i]
                         s = p * q
                         if s > best:
                             best = s
-                            r = i
-                            c = j
+                            b = 32 * i + j
+                            cell = b
                             up = p >= q
-            if not best:
-                return [v & ~z for v, z in zip(fr[:nr], gp)], nodes
-            nodes += 1
-            b = 1 << c
-            y = nr + c
-            stack.append((fr[:], gp[:], r, y, b, up))
+                i += 1
+            b = 1 << cell
             if up:
-                gp[r] ^= b
-                gp[y] ^= 1 << r
+                stack.append((free ^ b, gap))
+                gap ^= b
             else:
-                fr[r] ^= b
-                fr[y] ^= 1 << r
-            todo = 1 << r | 1 << y
-            continue
-        fr, gp, r, y, b, up = stack.pop()
-        if up:
-            fr[r] ^= b
-            fr[y] ^= 1 << r
+                stack.append((free, gap ^ b))
+                free ^= b
         else:
-            gp[r] ^= b
-            gp[y] ^= 1 << r
-        todo = 1 << r | 1 << y
+            free, gap = stack.pop()
 
 
 def main():
