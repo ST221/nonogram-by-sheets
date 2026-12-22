@@ -5,8 +5,8 @@
 # line both ways in one go. The search branches where both answers settle the most cells.
 import os
 
-WIDE = [sum(1 << 32 * i for i in range(2 * n)) for n in range(26)]
-DIAG = [sum(1 << 33 * i for i in range(n)) for n in range(26)]
+WIDE = [sum(1 << 32 * i for i in range(2 * n)) for n in range(27)]
+DIAG = [sum(1 << 33 * i for i in range(n)) for n in range(27)]
 
 
 def settle(line, free, gap, one):
@@ -99,7 +99,7 @@ def solve(nr, nc, clues, given):
             x = b.bit_length() - 1
             a = fr[x]
             z = gp[x]
-            key = a << 26 | z
+            key = a << 27 | z
             m = memo[x]
             if key in m:
                 a2, z2 = m[key]
@@ -137,7 +137,7 @@ def solve(nr, nc, clues, given):
                 a = fr[x]
                 z = gp[x]
                 if a & z:
-                    key = a << 26 | z
+                    key = a << 27 | z
                     m = table[x]
                     if key not in m:
                         m[key] = peek(lines[x], a, z)
@@ -150,7 +150,7 @@ def solve(nr, nc, clues, given):
                 z = gp[i]
                 d = a & z
                 if d:
-                    key = a << 26 | z
+                    key = a << 27 | z
                     m = table[i]
                     if key not in m:
                         m[key] = peek(lines[i], a, z)
