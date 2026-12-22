@@ -7,11 +7,14 @@
 # and first takes the answer that settles fewer, which is the likelier one.
 import os
 
-WIDE = [sum(1 << 32 * i for i in range(2 * n)) for n in range(27)]
-DIAG = [sum(1 << 33 * i for i in range(n)) for n in range(27)]
 TURN = []
-for h, w in (16, 0xffff0000), (8, 0xff00ff00), (4, 0xf0f0f0f0), (2, 0xcccccccc), (1, 0xaaaaaaaa):
-    TURN.append((31 * h, sum(w << 32 * i for i in range(32) if not i & h)))
+w = 0xffffffff
+g = (1 << 1024) - 1
+for h in 16, 8, 4, 2, 1:
+    w ^= w << h & 0xffffffff
+    g ^= g << 32 * h & (1 << 1024) - 1
+    # lines whose number lacks bit h, places in the line whose number has it
+    TURN.append((31 * h, g & (w ^ 0xffffffff) * ((1 << 1024) // 0xffffffff)))
 
 
 def turn(x):
@@ -143,11 +146,10 @@ def settle(line, free, gap, one):
     return fill, empty & gap
 
 
-def peek(line, free, gap):
+def peek(line, free, gap, copies):
     """Cells left open in the line when cell i is filled (entry i) or empty (entry n + i)."""
     n = line[0]
-    one = WIDE[n]
-    d = DIAG[n]
+    one, d = copies
     g = (gap | 1 << n) * one
     f = free * one
     fill, empty = settle(line, f & ~(d << 32 * n), g & ~d, one)
@@ -192,6 +194,8 @@ def solve(nr, nc, clues, given):
                 for x, ks in enumerate(clues):
                     lines.append((nc, ks, max(ks, default=0), rows[5]) if x < nr else (nr, ks, max(ks, default=0), cols[5]))
                 table = [{} for _ in clues]
+                wide = (1 << 64 * nc) // 0xffffffff, (1 << 33 * nc) // 0x1ffffffff
+                tall = (1 << 64 * nr) // 0xffffffff, (1 << 33 * nr) // 0x1ffffffff
             nodes += 1
             look = []
             x = nr
@@ -200,7 +204,7 @@ def solve(nr, nc, clues, given):
                     key = a << 26 | z
                     m = table[x]
                     if key not in m:
-                        m[key] = peek(lines[x], a, z)
+                        m[key] = peek(lines[x], a, z, tall)
                     look.append((m[key], (a & z).bit_count()))
                 else:
                     look.append(0)
@@ -213,7 +217,7 @@ def solve(nr, nc, clues, given):
                     key = a << 26 | z
                     m = table[i]
                     if key not in m:
-                        m[key] = peek(lines[i], a, z)
+                        m[key] = peek(lines[i], a, z, wide)
                     t = m[key]
                     u = d.bit_count()
                     while d:
