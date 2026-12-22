@@ -3,7 +3,8 @@
 # 32 bits a line. sweep() settles every row (or every column) at once: all placements of the j-th
 # blocks of all lines slide together. A 32 by 32 bit transpose turns rows into columns.
 # When lines alone do not finish the grid, peek() tries every open cell of a line both ways in one
-# integer, and the search branches where both answers settle the most cells.
+# integer. The search branches where both answers settle many cells (the smaller count weighs most)
+# and first takes the answer that settles fewer, which is the likelier one.
 import os
 
 WIDE = [sum(1 << 32 * i for i in range(2 * n)) for n in range(27)]
@@ -223,12 +224,12 @@ def solve(nr, nc, clues, given):
                         v += u
                         p = v - t[j] - w[i]
                         q = v - t[nc + j] - w[nr + i]
-                        s = p * q
+                        s = p * p * q if p < q else p * q * q
                         if s > best:
                             best = s
                             b = 32 * i + j
                             cell = b
-                            up = p >= q
+                            up = p <= q
                 i += 1
             b = 1 << cell
             if up:
