@@ -2,10 +2,16 @@
 # The whole grid is two integers: cells that may still be filled, cells that may still be empty,
 # 32 bits a line. sweep() settles every row (or every column) at once: all placements of the j-th
 # blocks of all lines slide together. A 32 by 32 bit transpose turns rows into columns.
-# When lines alone do not finish the grid, peek() tries every open cell of a line both ways in one
-# integer. The search branches where both answers settle many cells (the smaller count weighs most)
-# and first takes the answer that settles fewer, which is the likelier one.
+# When lines alone do not finish the grid, SEARCH takes over: peek() tries every open cell of a line
+# both ways in one integer, and the search branches where both answers settle many cells (the smaller
+# count weighs most), first with the answer that settles fewer, which is the likelier one.
 import os
+
+HOPS = [1, 2, 4, 8, 16]
+# digits of the given cells: may it be filled, may it be empty
+FREE = b'1' * 46 + b'0' + b'1' * 209
+GAP = b'1' * 35 + b'0' + b'1' * 220
+MARK = b'.' * 49 + b'#' * 207
 
 TURN = []
 w = 0xffffffff
@@ -13,15 +19,18 @@ g = (1 << 1024) - 1
 for h in 16, 8, 4, 2, 1:
     w ^= w << h & 0xffffffff
     g ^= g << 32 * h & (1 << 1024) - 1
-    # lines whose number lacks bit h, places in the line whose number has it
-    TURN.append((31 * h, g & (w ^ 0xffffffff) * ((1 << 1024) // 0xffffffff)))
+    # lines whose number lacks bit h, places in the line whose number has it; twice, for two sheets
+    TURN.append((31 * h, (g & (w ^ 0xffffffff) * ((1 << 1024) // 0xffffffff)) * (1 << 1024 | 1)))
 
 
-def turn(x):
+def turn(x, y):
+    """Rows into columns, for two sheets together."""
+    x |= y << 1024
     for h, m in TURN:
         t = (x ^ x >> h) & m
         x ^= t ^ t << h
-    return x
+    y = x >> 1024
+    return x ^ y << 1024, y
 
 
 def plan(size, clues):
@@ -33,21 +42,16 @@ def plan(size, clues):
     slack = 0
     for i, ks in enumerate(clues):
         lane = 0xffffffff << 32 * i
-        room = size - sum(ks) - len(ks) + 1 if ks else size
-        if room > slack:
-            slack = room
+        # no block moves further than the room its line leaves
+        slack = max(slack, size - sum(ks) - len(ks) + 1)
         for j, k in enumerate(ks):
             if j == len(steps):
                 steps.append([{}, idle])
             s = steps[j]
             s[0][k] = s[0].get(k, 0) | lane
             s[1] ^= lane
-    # no block moves further than the room its line leaves
-    hops = [1]
-    while sum(hops) < slack:
-        hops.append(hops[-1] * 2)
-    longest = max([max(ks) for ks in clues if ks], default=0)
-    return one, one << size + 1, one << size, [(list(g.items()), idle) for g, idle in steps], longest, hops
+    longest = max(map(max, filter(None, clues)), default=0)
+    return one, one << size + 1, one << size, [(list(g.items()), idle) for g, idle in steps], longest, HOPS[:slack.bit_length()]
 
 
 def sweep(way, free, gap):
@@ -99,6 +103,8 @@ def sweep(way, free, gap):
     return fill, empty >> 1 & gap ^ post
 
 
+# Every run compiles its source again, and many grids never need the search: it waits as text.
+SEARCH = r'''
 def settle(line, free, gap, one):
     """New (free, gap) for each copy of one line; `one` has the lowest bit of each copy."""
     n, ks, longest, hops = line
@@ -211,8 +217,7 @@ def gains(lines, table, free, gap, copies, none):
 
 HIGH = (1 << 5000) // 255 << 7
 # 21.7 * log(x), so that p * q * min(p, q) becomes a sum of bytes
-LOG = bytes([0, 0, 15, 24, 30, 35, 39, 42, 45, 48, 50, 52, 54, 56, 57, 59, 60, 61, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 72, 73, 74, 75, 75, 76,
-             77, 77, 78, 78, 79, 79, 80, 81, 81, 82, 82, 83, 83, 84, 84, 84, 85]) + bytes(205)
+LOG = b'\x00\x00\x0f\x18\x1e#\x27*-024689;<=?@ABCDEFGHHIJKKLMMNNOOPQQRRSSTTTU'.ljust(256)
 
 
 def choose(rows, cols, nr, nc):
@@ -235,53 +240,39 @@ def choose(rows, cols, nr, nc):
     return 32 * i + j, y[b] <= y[size + b]
 
 
-def solve(nr, nc, clues, given):
-    rows = plan(nc, clues[:nr])
-    cols = plan(nr, clues[nr:])
-    full = ((1 << nc) - 1) * rows[0]
-    free = gap = full
-    for i, row in enumerate(given):
-        for j, ch in enumerate(row):
-            if ch == 35:
-                gap ^= 1 << 32 * i + j
-            elif ch == 46:
-                free ^= 1 << 32 * i + j
+def search(nr, nc, clues, rows, cols, free, gap, f, g):
+    """Goes on from settled rows (free, gap) and the same as columns (f, g)."""
     stack = []
-    f = g = x = 0
-    nodes = 0
-    wide = tall = None
+    nodes = x = 0
+    wide, tall = [[(n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]) for ks in part]
+                  for n, part in ((nc, clues[:nr]), (nr, clues[nr:]))]
+    wide_table = [{} for _ in wide]
+    tall_table = [{} for _ in tall]
+    wide_copies = (1 << 64 * nc) // 0xffffffff, (1 << 33 * nc) // 0x1ffffffff
+    tall_copies = (1 << 64 * nr) // 0xffffffff, (1 << 33 * nr) // 0x1ffffffff
     while 1:
         while 1:
             # x and y: cells changed since the rows, or the columns, were last settled
-            a, z = touch(rows, wide, free, gap, x) if wide else sweep(rows, free, gap)
+            a, z = touch(rows, wide, free, gap, x)
             free = a
             gap = z
             if not a | z:
                 break
-            c = turn(a)
-            d = turn(z)
+            c, d = turn(a, z)
             y = c ^ f | d ^ g
             if not y:
                 break
-            f, g = touch(cols, tall, c, d, y) if wide else sweep(cols, c, d)
+            f, g = touch(cols, tall, c, d, y)
             if f == c and g == d:
                 break
             if not f | g:
                 free = gap = 0
                 break
-            free = turn(f)
-            gap = turn(g)
+            free, gap = turn(f, g)
             x = free ^ a | gap ^ z
         if free | gap:
             if not free & gap:
-                return list(memoryview(free.to_bytes(4 * nr, 'little')).cast('I')), nodes
-            if not wide:
-                wide, tall = [[(n, ks, max(ks, default=0), way[5][:(n - sum(ks) - len(ks) + 1).bit_length()]) for ks in part]
-                              for n, way, part in ((nc, rows, clues[:nr]), (nr, cols, clues[nr:]))]
-                wide_table = [{} for _ in wide]
-                tall_table = [{} for _ in tall]
-                wide_copies = (1 << 64 * nc) // 0xffffffff, (1 << 33 * nc) // 0x1ffffffff
-                tall_copies = (1 << 64 * nr) // 0xffffffff, (1 << 33 * nr) // 0x1ffffffff
+                return free, nodes
             nodes += 1
             cell, up = choose(gains(wide, wide_table, free, gap, wide_copies, bytes(2 * nc)),
                               gains(tall, tall_table, f, g, tall_copies, bytes(2 * nr)), nr, nc)
@@ -294,6 +285,27 @@ def solve(nr, nc, clues, given):
                 free ^= b
         else:
             free, gap, f, g, x = stack.pop()
+'''
+
+
+def solve(nr, nc, clues, given):
+    rows = plan(nc, clues[:nr])
+    cols = plan(nr, clues[nr:])
+    free, gap = [int(b''.join([row[::-1].translate(t).rjust(32, b'0') for row in reversed(given)]), 2) for t in (FREE, GAP)]
+    nodes = 0
+    while 1:
+        a, z = sweep(rows, free, gap)
+        c, d = turn(a, z)
+        f, g = sweep(cols, c, d)
+        free, gap = turn(f, g)
+        if free == a and gap == z:
+            break
+    if free & gap:
+        # lines alone do not finish the grid
+        if 'search' not in globals():
+            exec(SEARCH, globals())
+        free, nodes = search(nr, nc, clues, rows, cols, free, gap, f, g)
+    return list(memoryview(free.to_bytes(4 * nr, 'little')).cast('I')), nodes
 
 
 def main():
@@ -304,7 +316,7 @@ def main():
     clues = [[int(t) for t in w.split() if t != b'0'] for w in rows[1:1 + nr + nc]]
     ans, _ = solve(nr, nc, clues, rows[1 + nr + nc:1 + nr + nc + nr])
     with open('/output/' + name[:-3] + '.out', 'wb') as h:
-        h.write(b''.join(bytes(35 if v >> j & 1 else 46 for j in range(nc)) + b'\n' for v in ans))
+        h.write(b''.join([f'{v:0{nc}b}'[::-1].encode().translate(MARK) + b'\n' for v in ans]))
     os._exit(0)
 
 

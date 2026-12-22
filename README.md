@@ -16,6 +16,7 @@ An exact solver for nonograms with some cells already revealed, in one Python 3.
 - **All rows are settled at once.** The first blocks of every row slide together, then the second blocks, and so on. Adding the empty-cell mask to a set of positions makes the carry run through each gap, so one addition finds every place the next block can start. A second pass from the other end keeps the placements that let the line finish.
 - **Rows become columns** through a 32 by 32 bit transpose, five masked swaps.
 - **When line logic stalls**, every open cell of a line is tried both ways in one more integer, one copy of the line per try. The search branches on the cell where both answers settle many others, with the smaller count weighing most.
+- **The search is compiled only when needed.** Python compiles the source on every run, and a grid that line logic finishes never needs the search, so it waits as text in `main.py`.
 
 ## Tests
 
