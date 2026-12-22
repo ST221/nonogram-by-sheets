@@ -8,11 +8,6 @@
 import os
 
 HOPS = [1, 2, 4, 8, 16]
-# digits of the given cells: may it be filled, may it be empty
-FREE = b'1' * 46 + b'0' + b'1' * 209
-GAP = b'1' * 35 + b'0' + b'1' * 220
-MARK = b'.' * 49 + b'#' * 207
-
 TURN = []
 w = 0xffffffff
 g = (1 << 1024) - 1
@@ -35,10 +30,9 @@ def turn(x, y):
 
 def plan(size, clues):
     """Everything sweep() needs about one direction: blocks grouped by place in line and length."""
-    count = len(clues)
-    one = sum(1 << 32 * i for i in range(count))
     steps = []
-    idle = (1 << 32 * count) - 1
+    idle = (1 << 32 * len(clues)) - 1
+    one = idle // 0xffffffff
     slack = 0
     for i, ks in enumerate(clues):
         lane = 0xffffffff << 32 * i
@@ -50,7 +44,7 @@ def plan(size, clues):
             s = steps[j]
             s[0][k] = s[0].get(k, 0) | lane
             s[1] ^= lane
-    longest = max(map(max, filter(None, clues)), default=0)
+    longest = max(sum(clues, [0]))
     return one, one << size + 1, one << size, [(list(g.items()), idle) for g, idle in steps], longest, HOPS[:slack.bit_length()]
 
 
@@ -137,8 +131,6 @@ def settle(line, free, gap, one):
         b = s
         if k == 1:
             fill |= s
-        elif k == 2:
-            fill |= s | s << 1
         else:
             k -= 1
             h = 1
@@ -163,7 +155,7 @@ def touch(way, lines, free, gap, x):
         todo.append(i)
         x &= (1 << 32 * i) - 1
     for i in todo:
-        line = lines[i]
+        line = lines[i][0]
         i *= 32
         a = free >> i & 0xffffffff
         z = gap >> i & 0xffffffff
@@ -183,35 +175,30 @@ THREES = ALL // 5
 NIBBLES = ALL // 17
 
 
-def peek(line, free, gap, copies):
-    """How many cells of the line cell i settles when it is filled (byte i) or empty (byte n + i)."""
-    n = line[0]
-    one, d = copies
-    g = (gap | 1 << n) * one
-    f = free * one
-    fill, empty = settle(line, f & ~(d << 32 * n), g & ~d, one)
-    x = (fill ^ empty) & f & g
-    # the bits of every 32-bit copy added up in its lowest byte
-    x -= x >> 1 & FIVES
-    x = (x & THREES) + (x >> 2 & THREES)
-    x = x + (x >> 4) & NIBBLES
-    x += x >> 16
-    x += x >> 8
-    return x.to_bytes(8 * n, 'little')[::4]
-
-
-def gains(lines, table, free, gap, copies, none):
-    """peek() of every line of a sheet; zeros for a settled line and for settled cells."""
+def gains(lines, free, gap):
+    """How many cells of its line a cell settles, a string for each line: byte i when cell i is filled,
+    byte n + i when it is empty; zeros for settled cells."""
     n = 4 * len(lines)
     out = []
-    for line, m, a, z in zip(lines, table, memoryview(free.to_bytes(n, 'little')).cast('I'), memoryview(gap.to_bytes(n, 'little')).cast('I')):
-        if a & z:
-            key = a << 26 | z
-            if key not in m:
-                m[key] = peek(line, a, z, copies)
-            out.append(m[key])
-        else:
-            out.append(none)
+    for (line, m, one, d), a, z in zip(lines, memoryview(free.to_bytes(n, 'little')).cast('I'), memoryview(gap.to_bytes(n, 'little')).cast('I')):
+        key = a << 26 | z
+        if key not in m:
+            n = line[0]
+            x = 0
+            if a & z:
+                # one copy of the line for each cell and answer
+                g = (z | 1 << n) * one
+                f = a * one
+                fill, empty = settle(line, f & ~(d << 32 * n), g & ~d, one)
+                x = (fill ^ empty) & f & g
+                # the bits of every 32-bit copy added up in its lowest byte
+                x -= x >> 1 & FIVES
+                x = (x & THREES) + (x >> 2 & THREES)
+                x = x + (x >> 4) & NIBBLES
+                x += x >> 16
+                x += x >> 8
+            m[key] = x.to_bytes(8 * n, 'little')[::4]
+        out.append(m[key])
     return out
 
 
@@ -220,8 +207,10 @@ HIGH = (1 << 5000) // 255 << 7
 LOG = b'\x00\x00\x0f\x18\x1e#\x27*-024689;<=?@ABCDEFGHHIJKKLMMNNOOPQQRRSSTTTU'.ljust(256)
 
 
-def choose(rows, cols, nr, nc):
+def choose(rows, cols):
     """The cell to branch on, and whether filled settles no more than empty does."""
+    nr = len(rows)
+    nc = len(cols)
     size = nr * nc
     cols = b''.join(cols)
     # a byte a cell: first all gains when filled, then all when empty
@@ -243,13 +232,10 @@ def choose(rows, cols, nr, nc):
 def search(nr, nc, clues, rows, cols, free, gap, f, g):
     """Goes on from settled rows (free, gap) and the same as columns (f, g)."""
     stack = []
-    nodes = x = 0
-    wide, tall = [[(n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]) for ks in part]
+    x = 0
+    wide, tall = [[((n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]), {},
+                    (1 << 64 * n) // 0xffffffff, (1 << 33 * n) // 0x1ffffffff) for ks in part]
                   for n, part in ((nc, clues[:nr]), (nr, clues[nr:]))]
-    wide_table = [{} for _ in wide]
-    tall_table = [{} for _ in tall]
-    wide_copies = (1 << 64 * nc) // 0xffffffff, (1 << 33 * nc) // 0x1ffffffff
-    tall_copies = (1 << 64 * nr) // 0xffffffff, (1 << 33 * nr) // 0x1ffffffff
     while 1:
         while 1:
             # x and y: cells changed since the rows, or the columns, were last settled
@@ -259,40 +245,29 @@ def search(nr, nc, clues, rows, cols, free, gap, f, g):
             if not a | z:
                 break
             c, d = turn(a, z)
-            y = c ^ f | d ^ g
-            if not y:
-                break
-            f, g = touch(cols, tall, c, d, y)
+            f, g = touch(cols, tall, c, d, c ^ f | d ^ g)
             if f == c and g == d:
                 break
-            if not f | g:
-                free = gap = 0
-                break
             free, gap = turn(f, g)
+            if not f | g:
+                break
             x = free ^ a | gap ^ z
         if free | gap:
             if not free & gap:
-                return free, nodes
-            nodes += 1
-            cell, up = choose(gains(wide, wide_table, free, gap, wide_copies, bytes(2 * nc)),
-                              gains(tall, tall_table, f, g, tall_copies, bytes(2 * nr)), nr, nc)
-            x = b = 1 << cell
-            if up:
-                stack.append((free ^ b, gap, f, g, b))
-                gap ^= b
-            else:
-                stack.append((free, gap ^ b, f, g, b))
-                free ^= b
-        else:
-            free, gap, f, g, x = stack.pop()
+                return free
+            b, up = choose(gains(wide, free, gap), gains(tall, f, g))
+            b = 1 << b
+            stack += [(free ^ b, gap, f, g, b), (free, gap ^ b, f, g, b)][::up or -1]
+        free, gap, f, g, x = stack.pop()
 '''
 
 
 def solve(nr, nc, clues, given):
     rows = plan(nc, clues[:nr])
     cols = plan(nr, clues[nr:])
-    free, gap = [int(b''.join([row[::-1].translate(t).rjust(32, b'0') for row in reversed(given)]), 2) for t in (FREE, GAP)]
-    nodes = 0
+    text = b''.join([row.ljust(32) for row in given])[::-1]
+    # may a cell be filled, may it be empty
+    free, gap = [int(text.translate(bytes.maketrans(b' .#?', x)), 2) for x in (b'0011', b'0101')]
     while 1:
         a, z = sweep(rows, free, gap)
         c, d = turn(a, z)
@@ -304,19 +279,20 @@ def solve(nr, nc, clues, given):
         # lines alone do not finish the grid
         if 'search' not in globals():
             exec(SEARCH, globals())
-        free, nodes = search(nr, nc, clues, rows, cols, free, gap, f, g)
-    return list(memoryview(free.to_bytes(4 * nr, 'little')).cast('I')), nodes
+        free = search(nr, nc, clues, rows, cols, free, gap, f, g)
+    return free
 
 
 def main():
-    name = [x for x in os.listdir('/input') if x.endswith('.in')][0]
-    with open('/input/' + name, 'rb') as h:
-        rows = h.read().split(b'\n')
+    name = os.listdir('/input')[0]
+    rows = open('/input/' + name, 'rb', 0).read().split(b'\n')
     nr, nc = map(int, rows[0].split())
-    clues = [[int(t) for t in w.split() if t != b'0'] for w in rows[1:1 + nr + nc]]
-    ans, _ = solve(nr, nc, clues, rows[1 + nr + nc:1 + nr + nc + nr])
-    with open('/output/' + name[:-3] + '.out', 'wb') as h:
-        h.write(b''.join([f'{v:0{nc}b}'[::-1].encode().translate(MARK) + b'\n' for v in ans]))
+    n = nr + nc + 1
+    clues = [[int(t) for t in w.split() if t != b'0'] for w in rows[1:n]]
+    # a leading 1 keeps the zeros of the last row
+    cells = bin(solve(nr, nc, clues, rows[n:n + nr]) | 1 << 32 * nr)[:2:-1].replace('0', '.').replace('1', '#')
+    open('/output/' + name[:-3] + '.out', 'wb', 0).write(
+        ''.join([cells[i:i + nc] + '\n' for i in range(0, 32 * nr, 32)]).encode())
     os._exit(0)
 
 
