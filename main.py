@@ -171,20 +171,25 @@ def solve(nr, nc, clues, given):
     nodes = 0
     lines = table = None
     while 1:
+        f = g = -1
         while 1:
-            free, gap = sweep(rows, free, gap)
-            if not free | gap:
+            a, z = sweep(rows, free, gap)
+            if a == free and z == gap and f >= 0:
                 break
-            f = turn(free)
-            g = turn(gap)
-            f2, g2 = sweep(cols, f, g)
-            if f2 == f and g2 == g:
+            free = a
+            gap = z
+            if not a | z:
                 break
-            if not f2 | g2:
+            a = turn(free)
+            z = turn(gap)
+            f, g = sweep(cols, a, z)
+            if f == a and g == z:
+                break
+            if not f | g:
                 gap = free = 0
                 break
-            free = turn(f2)
-            gap = turn(g2)
+            free = turn(f)
+            gap = turn(g)
         if free | gap:
             left = free & gap
             if not left:
