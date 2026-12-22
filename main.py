@@ -146,6 +146,30 @@ def settle(line, free, gap, one):
     return fill, empty & gap
 
 
+def touch(way, lines, free, gap, x):
+    """What sweep() gives when only the lines that hold a bit of x changed since the last one."""
+    todo = []
+    while x:
+        if len(todo) == 3:
+            return sweep(way, free, gap)
+        i = x.bit_length() - 1 >> 5
+        todo.append(i)
+        x &= (1 << 32 * i) - 1
+    for i in todo:
+        line = lines[i]
+        i *= 32
+        a = free >> i & 0xffffffff
+        z = gap >> i & 0xffffffff
+        n = 1 << line[0]
+        fill, empty = settle(line, a, z | n, 1)
+        empty &= n - 1
+        if not fill | empty:
+            return 0, 0
+        free ^= (a ^ fill) << i
+        gap ^= (z ^ empty) << i
+    return free, gap
+
+
 def peek(line, free, gap, copies):
     """Cells left open in the line when cell i is filled (entry i) or empty (entry n + i)."""
     n = line[0]
@@ -168,28 +192,31 @@ def solve(nr, nc, clues, given):
             elif ch == 46:
                 free ^= 1 << 32 * i + j
     stack = []
+    f = g = x = 0
     nodes = 0
     lines = table = None
     while 1:
-        f = g = -1
         while 1:
-            a, z = sweep(rows, free, gap)
-            if a == free and z == gap and f >= 0:
-                break
+            # x and y: cells changed since the rows, or the columns, were last settled
+            a, z = touch(rows, lines, free, gap, x) if lines else sweep(rows, free, gap)
             free = a
             gap = z
             if not a | z:
                 break
-            a = turn(free)
-            z = turn(gap)
-            f, g = sweep(cols, a, z)
-            if f == a and g == z:
+            c = turn(a)
+            d = turn(z)
+            y = c ^ f | d ^ g
+            if not y:
+                break
+            f, g = touch(cols, tall_lines, c, d, y) if lines else sweep(cols, c, d)
+            if f == c and g == d:
                 break
             if not f | g:
-                gap = free = 0
+                free = gap = 0
                 break
             free = turn(f)
             gap = turn(g)
+            x = free ^ a | gap ^ z
         if free | gap:
             left = free & gap
             if not left:
@@ -198,6 +225,7 @@ def solve(nr, nc, clues, given):
                 lines = []
                 for x, ks in enumerate(clues):
                     lines.append((nc, ks, max(ks, default=0), rows[5]) if x < nr else (nr, ks, max(ks, default=0), cols[5]))
+                tall_lines = lines[nr:]
                 table = [{} for _ in clues]
                 wide = (1 << 64 * nc) // 0xffffffff, (1 << 33 * nc) // 0x1ffffffff
                 tall = (1 << 64 * nr) // 0xffffffff, (1 << 33 * nr) // 0x1ffffffff
@@ -240,15 +268,15 @@ def solve(nr, nc, clues, given):
                             cell = b
                             up = p <= q
                 i += 1
-            b = 1 << cell
+            x = b = 1 << cell
             if up:
-                stack.append((free ^ b, gap))
+                stack.append((free ^ b, gap, f, g, b))
                 gap ^= b
             else:
-                stack.append((free, gap ^ b))
+                stack.append((free, gap ^ b, f, g, b))
                 free ^= b
         else:
-            free, gap = stack.pop()
+            free, gap, f, g, x = stack.pop()
 
 
 def main():
