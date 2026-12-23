@@ -236,7 +236,7 @@ def search(nr, nc, clues, rows, cols, free, gap, f, g):
             if not free & gap:
                 return free
             looks += 1
-            if looks == 151:
+            if looks == 601:
                 exec(PLAIN, globals())
                 x = plain(nr, rows, cols, wide, tall, [root])
                 if x:
