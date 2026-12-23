@@ -212,7 +212,8 @@ NEAR = b'\0\1@U`fjmpqstuvvwxxxyyyzzzz{{{{{{|||||||||||}}}}}}}}}}}}}}}}}}}}}'.lju
 def search(nr, nc, clues, rows, cols, free, gap, f, g):
     """Goes on from settled rows (free, gap) and the same as columns (f, g)."""
     stack = []
-    x = 0
+    looks = x = 0
+    root = free, gap, f, g, 0
     wide, tall = [[((n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]), {}) for ks in part]
                   for n, part in ((nc, clues[:nr]), (nr, clues[nr:]))]
     while 1:
@@ -234,6 +235,12 @@ def search(nr, nc, clues, rows, cols, free, gap, f, g):
         if free | gap:
             if not free & gap:
                 return free
+            looks += 1
+            if looks == 151:
+                exec(PLAIN, globals())
+                x = plain(nr, rows, cols, wide, tall, [root])
+                if x:
+                    return x
             # the cell to branch on: two bytes a cell, gains when filled and when empty
             n = 2 * nr * nc
             down = memoryview(gains(tall, f, g)).cast('H')
@@ -246,6 +253,37 @@ def search(nr, nc, clues, rows, cols, free, gap, f, g):
             # first the answer that settles fewer cells
             stack += [(free ^ b, gap, f, g, b), (free, gap ^ b, f, g, b)][::y[2 * i] <= y[2 * i + 1] or -1]
         free, gap, f, g, x = stack.pop()
+'''
+
+# A very few puzzles send search() astray for good. Then this starts from its first state again, in the
+# order of the plainest solver: the row with the fewest open cells, its first open cell, filled first.
+# That order can get lost too, so it has a limit, and then search() goes on where it stood.
+PLAIN = r'''
+def plain(nr, rows, cols, wide, tall, stack):
+    for _ in range(4000):
+        free, gap, f, g, x = stack.pop()
+        while 1:
+            a, z = touch(rows, wide, free, gap, x)
+            free = a
+            gap = z
+            if not a | z:
+                break
+            c, d = turn(a, z)
+            f, g = touch(cols, tall, c, d, c ^ f | d ^ g)
+            if f == c and g == d:
+                break
+            free, gap = turn(f, g)
+            if not f | g:
+                break
+            x = free ^ a | gap ^ z
+        if free | gap:
+            x = free & gap
+            if not x:
+                return free
+            i = 32 * min([(k.bit_count(), i) for i, k in enumerate(memoryview(x.to_bytes(4 * nr, 'little')).cast('I')) if k])[1]
+            b = x >> i & 0xffffffff
+            b = (b & -b) << i
+            stack += (free ^ b, gap, f, g, b), (free, gap ^ b, f, g, b)
 '''
 
 
