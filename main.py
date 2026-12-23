@@ -3,8 +3,8 @@
 # 32 bits a line. sweep() settles every row (or every column) at once: all placements of the j-th
 # blocks of all lines slide together. A 32 by 32 bit transpose turns rows into columns.
 # When lines alone do not finish the grid, SEARCH takes over: peek() tries every open cell of a line
-# both ways in one integer, and the search branches where both answers settle many cells (the smaller
-# count weighs most), first with the answer that settles fewer, which is the likelier one.
+# both ways in one integer, and the search branches where both answers settle many cells (p and q of
+# them, 1/p + 1/q least), first with the answer that settles fewer, which is the likelier one.
 import os
 
 HOPS = [1, 2, 4, 8, 16]
@@ -176,20 +176,23 @@ NIBBLES = ALL // 17
 
 
 def gains(lines, free, gap):
-    """How many cells of its line a cell settles, a string for each line: byte i when cell i is filled,
-    byte n + i when it is empty; zeros for settled cells."""
+    """How many cells of its line a cell settles, one string for all lines. Each line has two bytes
+    a cell: when it is filled, when it is empty; zeros for settled cells."""
     n = 4 * len(lines)
+    size = lines[0][0][0]
     out = []
-    for (line, m, one, d), a, z in zip(lines, memoryview(free.to_bytes(n, 'little')).cast('I'), memoryview(gap.to_bytes(n, 'little')).cast('I')):
+    # the lowest bit of each copy, and in every second copy the bit of its cell
+    one = (1 << 64 * size) // 0xffffffff
+    d = (1 << 65 * size) // 0x1ffffffffffffffff
+    for (line, m), a, z in zip(lines, memoryview(free.to_bytes(n, 'little')).cast('I'), memoryview(gap.to_bytes(n, 'little')).cast('I')):
         key = a << 26 | z
         if key not in m:
-            n = line[0]
             x = 0
             if a & z:
                 # one copy of the line for each cell and answer
-                g = (z | 1 << n) * one
+                g = (z | 1 << size) * one
                 f = a * one
-                fill, empty = settle(line, f & ~(d << 32 * n), g & ~d, one)
+                fill, empty = settle(line, f & ~(d << 32), g & ~d, one)
                 x = (fill ^ empty) & f & g
                 # the bits of every 32-bit copy added up in its lowest byte
                 x -= x >> 1 & FIVES
@@ -197,44 +200,20 @@ def gains(lines, free, gap):
                 x = x + (x >> 4) & NIBBLES
                 x += x >> 16
                 x += x >> 8
-            m[key] = x.to_bytes(8 * n, 'little')[::4]
+            m[key] = x.to_bytes(8 * size, 'little')[::4]
         out.append(m[key])
-    return out
+    return b''.join(out)
 
 
-HIGH = (1 << 5000) // 255 << 7
-# 21.7 * log(x), so that p * q * min(p, q) becomes a sum of bytes
-LOG = b'\x00\x00\x0f\x18\x1e#\x27*-024689;<=?@ABCDEFGHHIJKKLMMNNOOPQQRRSSTTTU'.ljust(256)
-
-
-def choose(rows, cols):
-    """The cell to branch on, and whether filled settles no more than empty does."""
-    nr = len(rows)
-    nc = len(cols)
-    size = nr * nc
-    cols = b''.join(cols)
-    # a byte a cell: first all gains when filled, then all when empty
-    x = int.from_bytes(b''.join([t[:nc] for t in rows] + [t[nc:] for t in rows]), 'little') + int.from_bytes(
-        b''.join([cols[i::2 * nr] for i in range(2 * nr)]), 'little')
-    y = x.to_bytes(2 * size, 'little')
-    q = x >> 8 * size
-    p = x ^ q << 8 * size
-    m = (p | HIGH) - q & HIGH
-    m = p ^ (p ^ q) & m - (m >> 7)  # the smaller of each two
-    y += (m & (1 << 8 * size) - 1).to_bytes(size, 'little')
-    t = y.translate(LOG)
-    t = sum([int.from_bytes(t[i * size:(i + 1) * size], 'little') for i in range(3)]).to_bytes(size, 'little')
-    b = t.index(max(t))
-    i, j = divmod(b, nc)
-    return 32 * i + j, y[b] <= y[size + b]
+# 127 - 126 // x, so that the sum of two is large where 1/p + 1/q is small
+NEAR = b'\0\1@U`fjmpqstuvvwxxxyyyzzzz{{{{{{|||||||||||}}}}}}}}}}}}}}}}}}}}}'.ljust(256, b'~')
 
 
 def search(nr, nc, clues, rows, cols, free, gap, f, g):
     """Goes on from settled rows (free, gap) and the same as columns (f, g)."""
     stack = []
     x = 0
-    wide, tall = [[((n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]), {},
-                    (1 << 64 * n) // 0xffffffff, (1 << 33 * n) // 0x1ffffffff) for ks in part]
+    wide, tall = [[((n, ks, max(ks, default=0), HOPS[:(n - sum(ks) - len(ks) + 1).bit_length()]), {}) for ks in part]
                   for n, part in ((nc, clues[:nr]), (nr, clues[nr:]))]
     while 1:
         while 1:
@@ -255,14 +234,28 @@ def search(nr, nc, clues, rows, cols, free, gap, f, g):
         if free | gap:
             if not free & gap:
                 return free
-            b, up = choose(gains(wide, free, gap), gains(tall, f, g))
-            b = 1 << b
-            stack += [(free ^ b, gap, f, g, b), (free, gap ^ b, f, g, b)][::up or -1]
+            # the cell to branch on: two bytes a cell, gains when filled and when empty
+            n = 2 * nr * nc
+            down = memoryview(gains(tall, f, g)).cast('H')
+            y = (int.from_bytes(gains(wide, free, gap), 'little') + int.from_bytes(
+                b''.join([down[i::nr].tobytes() for i in range(nr)]), 'little')).to_bytes(n, 'little')
+            p = int.from_bytes(y.translate(NEAR), 'little')
+            t = (p + (p >> 8)).to_bytes(n, 'little')[::2]
+            i = t.index(max(t))
+            b = 1 << i + i // nc * (32 - nc)
+            # first the answer that settles fewer cells
+            stack += [(free ^ b, gap, f, g, b), (free, gap ^ b, f, g, b)][::y[2 * i] <= y[2 * i + 1] or -1]
         free, gap, f, g, x = stack.pop()
 '''
 
 
-def solve(nr, nc, clues, given):
+if __name__ == '__main__':
+    name = os.listdir('/input')[0]
+    rows = open('/input/' + name, 'rb', 0).read().split(b'\n')
+    nr, nc = map(int, rows[0].split())
+    n = nr + nc + 1
+    clues = [[int(t) for t in w.split() if t != b'0'] for w in rows[1:n]]
+    given = rows[n:n + nr]
     rows = plan(nc, clues[:nr])
     cols = plan(nr, clues[nr:])
     text = b''.join([row.ljust(32) for row in given])[::-1]
@@ -277,24 +270,10 @@ def solve(nr, nc, clues, given):
             break
     if free & gap:
         # lines alone do not finish the grid
-        if 'search' not in globals():
-            exec(SEARCH, globals())
+        exec(SEARCH)
         free = search(nr, nc, clues, rows, cols, free, gap, f, g)
-    return free
-
-
-def main():
-    name = os.listdir('/input')[0]
-    rows = open('/input/' + name, 'rb', 0).read().split(b'\n')
-    nr, nc = map(int, rows[0].split())
-    n = nr + nc + 1
-    clues = [[int(t) for t in w.split() if t != b'0'] for w in rows[1:n]]
     # a leading 1 keeps the zeros of the last row
-    cells = bin(solve(nr, nc, clues, rows[n:n + nr]) | 1 << 32 * nr)[:2:-1].replace('0', '.').replace('1', '#')
+    cells = bin(free | 1 << 32 * nr)[:2:-1].replace('0', '.').replace('1', '#')
     open('/output/' + name[:-3] + '.out', 'wb', 0).write(
         ''.join([cells[i:i + nc] + '\n' for i in range(0, 32 * nr, 32)]).encode())
     os._exit(0)
-
-
-if __name__ == '__main__':
-    main()
